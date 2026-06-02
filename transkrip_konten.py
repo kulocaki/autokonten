@@ -2,17 +2,23 @@ import streamlit as st
 import yt_dlp
 import os
 import whisper
-import google.generativeai as genai
+from groq import Groq
 
 # --- KONFIGURASI APLIKASI ---
 st.set_page_config(page_title="Auto Konten Creator", page_icon="🎙️")
+st.title("🎙️ Auto Content Creator (Groq Version)")
 
-st.title("🎙️ Auto Content Creator")
-st.write("Masukkan URL video untuk transkrip dan ubah menjadi konten baru.")
+# --- MANAJEMEN API KEY ---
+if 'api_key' not in st.session_state:
+    st.session_state.api_key = ""
 
-# --- KONFIGURASI API ---
-api_key = st.sidebar.text_input("Masukkan Google Gemini API Key", type="password")
-model_gemini_ver = st.sidebar.selectbox("Pilih Model AI:", ["gemini-1.5-flash", "gemini-1.5-pro"])
+st.sidebar.subheader("Konfigurasi API")
+api_input = st.sidebar.text_input("Masukkan Groq API Key", type="password", value=st.session_state.api_key)
+if st.sidebar.button("Simpan API Key"):
+    st.session_state.api_key = api_input
+    st.sidebar.success("API Key disimpan!")
+
+model_ver = st.sidebar.selectbox("Pilih Model:", ["llama3-8b-8192", "mixtral-8x7b-32768"])
 
 @st.cache_resource
 def load_whisper():
@@ -25,60 +31,46 @@ def download_audio(url):
         'format': 'bestaudio/best',
         'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}],
         'outtmpl': 'input_audio.%(ext)s',
+        'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'noplaylist': True,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         ydl.download([url])
     return "input_audio.mp3"
 
-def transkripsi_audio(audio_path, language):
-    # Jika pilih 'auto', Whisper akan mendeteksi bahasa sendiri
-    lang_param = None if language == "Auto" else language
-    result = model_whisper.transcribe(audio_path, language=lang_param)
+def transkripsi_audio(audio_path):
+    result = model_whisper.transcribe(audio_path, language="id")
     return result["text"]
 
 def transform_konten(transkrip, target_format, api_key, model_ver):
-    genai.configure(api_key=api_key)
-    model = genai.GenerativeModel(model_ver)
-    prompt = f"Ubah teks berikut menjadi format {target_format} yang menarik, informatif, dan memiliki potensi viral tinggi:\n\n{transkrip}"
-    response = model.generate_content(prompt)
-    return response.text
+    client = Groq(api_key=api_key)
+    prompt = f"Ubah teks berikut menjadi format {target_format} yang menarik dan viral:\n\n{transkrip}"
+    
+    chat_completion = client.chat.completions.create(
+        messages=[{"role": "user", "content": prompt}],
+        model=model_ver,
+    )
+    return chat_completion.choices[0].message.content
 
-# --- ANTARMUKA APLIKASI ---
+# --- ANTARMUKA ---
 url = st.text_input("Masukkan URL YouTube/TikTok:")
-lang_opt = st.selectbox("Bahasa Video:", ["Auto", "id", "en"])
 format_konten = st.selectbox("Pilih Format:", ["Artikel", "Thread Twitter", "Caption Instagram", "Naskah Video"])
 
 if st.button("Proses Konten"):
-    if not api_key:
-        st.error("Mohon masukkan API Key terlebih dahulu!")
+    if not st.session_state.api_key:
+        st.error("Mohon masukkan dan simpan API Key terlebih dahulu!")
     elif url:
         with st.spinner("Sedang memproses..."):
             try:
                 audio_file = download_audio(url)
-                st.write("✅ Audio berhasil diunduh.")
-                
-                teks = transkripsi_audio(audio_file, lang_opt)
+                teks = transkripsi_audio(audio_file)
                 st.text_area("Hasil Transkrip:", teks, height=200)
                 
-                hasil = transform_konten(teks, format_konten, api_key, model_gemini_ver)
+                hasil = transform_konten(teks, format_konten, st.session_state.api_key, model_ver)
                 st.subheader("Hasil Konten Baru:")
                 st.markdown(hasil)
                 
-                st.download_button(
-                    label="Download Hasil Konten",
-                    data=hasil,
-                    file_name=f"konten_{format_konten.lower().replace(' ', '_')}.txt",
-                    mime="text/plain"
-                )
-                
-                if os.path.exists(audio_file):
-                    os.remove(audio_file)
+                st.download_button("Download Hasil", hasil, file_name="konten.txt")
+                if os.path.exists(audio_file): os.remove(audio_file)
             except Exception as e:
-                st.error(f"Terjadi kesalahan: {e}")
-    else:
-        st.warning("Masukkan URL terlebih dahulu.")
-
-st.sidebar.markdown("---")
-st.sidebar.write("### Panduan:")
-st.sidebar.write("1. Pastikan `ffmpeg` terinstal.")
-st.sidebar.write("2. Jalankan: `streamlit run transkrip_konten.py`")
+                st.error(f"Error: {e}")
